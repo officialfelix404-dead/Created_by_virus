@@ -6,6 +6,7 @@ local UserInputService = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
 local Lighting = game:GetService("Lighting")
 local SoundService = game:GetService("SoundService")
+local VirtualUser = game:GetService("VirtualUser")
 
 local LocalPlayer = Players.LocalPlayer
 
@@ -70,9 +71,9 @@ local function inCharacter(inst)
     return false
 end
 
-local function matches(tracker, inst)
+local function matches(tracker, inst, selfOnly)
     local name = inst.Name:lower()
-    local parent = inst.Parent and inst.Parent.Name:lower() or ""
+    local parent = (not selfOnly and inst.Parent) and inst.Parent.Name:lower() or ""
     for _, pattern in ipairs(tracker.patterns) do
         if name:find(pattern, 1, true) or parent:find(pattern, 1, true) then
             return true
@@ -81,13 +82,30 @@ local function matches(tracker, inst)
     return false
 end
 
-local function track(inst)
+local collect
+
+local function track(inst, fresh)
     if not inst:IsA("BasePart") or inCharacter(inst) then return end
-    if not (inst:FindFirstChildOfClass("TouchTransmitter") or inst:FindFirstChildOfClass("ProximityPrompt")) then return end
+    if not fresh and not (inst:FindFirstChildOfClass("TouchTransmitter") or inst:FindFirstChildOfClass("ProximityPrompt")) then return end
     for name, tracker in pairs(trackers) do
-        if not tracker.items[inst] and matches(tracker, inst) then
+        local hasTouch = inst:FindFirstChildOfClass("TouchTransmitter") or inst:FindFirstChildOfClass("ProximityPrompt")
+        if not tracker.items[inst] and matches(tracker, inst, not hasTouch) then
             tracker.items[inst] = true
             addHighlight(inst)
+
+            if tracker.enabled then
+                local char = LocalPlayer.Character
+                local hrp = char and char:FindFirstChild("HumanoidRootPart")
+                if hrp then
+                    task.spawn(function()
+                        for _ = 1, 3 do
+                            if not inst.Parent then break end
+                            pcall(collect, inst, hrp)
+                            task.wait()
+                        end
+                    end)
+                end
+            end
 
             if notifyEnabled and not notified[inst] then
                 notified[inst] = true
@@ -112,14 +130,12 @@ for _, d in ipairs(Workspace:GetDescendants()) do
 end
 
 local added = Workspace.DescendantAdded:Connect(function(d)
-    task.defer(function()
-        if not d.Parent then return end
-        track(d)
-        if d:IsA("TouchTransmitter") or d:IsA("ProximityPrompt") then track(d.Parent) end
-    end)
+    if not d.Parent then return end
+    track(d, true)
+    if d:IsA("TouchTransmitter") or d:IsA("ProximityPrompt") then track(d.Parent, true) end
 end)
 
-local function collect(part, hrp)
+collect = function(part, hrp)
     if firetouchinterest and part:FindFirstChildOfClass("TouchTransmitter") then
         firetouchinterest(hrp, part, 0)
         firetouchinterest(hrp, part, 1)
@@ -129,6 +145,10 @@ local function collect(part, hrp)
     if fireproximityprompt and prompt then
         fireproximityprompt(prompt)
         return
+    end
+    if firetouchinterest then
+        pcall(firetouchinterest, hrp, part, 0)
+        pcall(firetouchinterest, hrp, part, 1)
     end
     part.CanCollide = false
     part.CFrame = hrp.CFrame
@@ -151,7 +171,11 @@ task.spawn(function()
                 end
             end
         end
-        task.wait(1 / magnetSpeed)
+        if magnetSpeed >= 60 then
+            RunService.Heartbeat:Wait()
+        else
+            task.wait(1 / magnetSpeed)
+        end
     end
 end)
 
@@ -263,14 +287,20 @@ local function doSell()
     if sell then pcall(sell.FireServer, sell) end
 end
 
-local function sellAndMaybeTeleport()
+local selling = false
+
+local function sellAndMaybeTeleport(isDone)
+    if selling then return end
+    selling = true
     local wasEating = eatEnabled
     eatEnabled = false
     task.wait(0.03)
-    doSell()
+    local started = os.clock()
+    repeat
+        doSell()
+        task.wait(0.12)
+    until (isDone and isDone()) or os.clock() - started > 3
     task.wait(0.1)
-    doSell()
-    task.wait(0.37)
     if wasEating then
         local t = Library.Toggles and Library.Toggles.AutoEat
         eatEnabled = t and t.Value or false
@@ -279,6 +309,7 @@ local function sellAndMaybeTeleport()
         task.wait(0.3)
         teleportToRandomSpot()
     end
+    selling = false
 end
 
 local maxSize = nil
@@ -354,7 +385,10 @@ local function trySell()
     local size = currentSize()
     if size and size >= maxSize and os.clock() - lastSell > 1 then
         lastSell = os.clock()
-        task.spawn(sellAndMaybeTeleport)
+        task.spawn(sellAndMaybeTeleport, function()
+            local current = currentSize()
+            return not current or current < maxSize
+        end)
     end
 end
 
@@ -363,6 +397,74 @@ task.spawn(function()
         trySell()
         task.wait(0.05)
     end
+end)
+
+local detectSellEnabled = false
+local detectLabels = {}
+local detectScan = 0
+
+local function findDetectLabels()
+    local list = {}
+    local gui = LocalPlayer:FindFirstChild("PlayerGui")
+    if not gui then return list end
+    for _, d in ipairs(gui:GetDescendants()) do
+        if d:IsA("TextLabel") then
+            local t = d.Text:upper()
+            if t:find("TAP TO SELL", 1, true) or t:find("MAX SIZE REACHED", 1, true) then
+                table.insert(list, d)
+            end
+        end
+    end
+    return list
+end
+
+local function isDetectShown(label)
+    if not label or not label.Parent then return false end
+    if label.TextTransparency >= 1 or label.Text == "" then return false end
+    local cur = label
+    while cur do
+        if cur:IsA("GuiObject") and not cur.Visible then return false end
+        if cur:IsA("ScreenGui") and not cur.Enabled then return false end
+        if cur:IsA("CanvasGroup") and cur.GroupTransparency >= 1 then return false end
+        cur = cur.Parent
+    end
+    return label.AbsoluteSize.X > 0 and label.AbsoluteSize.Y > 0
+end
+
+local function anyDetectShown()
+    if os.clock() - detectScan > 2 then
+        detectLabels = findDetectLabels()
+        detectScan = os.clock()
+    end
+    for _, label in ipairs(detectLabels) do
+        if isDetectShown(label) then return true end
+    end
+    return false
+end
+
+task.spawn(function()
+    local wasShown = anyDetectShown()
+    while running do
+        task.wait(0.05)
+        local shown = anyDetectShown()
+        if detectSellEnabled and shown and not wasShown and os.clock() - lastSell > 1 then
+            lastSell = os.clock()
+            task.spawn(sellAndMaybeTeleport, function()
+                return not anyDetectShown()
+            end)
+        end
+        wasShown = shown
+    end
+end)
+
+local antiAfkEnabled = true
+
+local idleConn = LocalPlayer.Idled:Connect(function()
+    if not antiAfkEnabled then return end
+    pcall(function()
+        VirtualUser:CaptureController()
+        VirtualUser:ClickButton2(Vector2.new())
+    end)
 end)
 
 local jumpRequestConn = UserInputService.JumpRequest:Connect(function()
@@ -611,6 +713,92 @@ task.spawn(function()
     end
 end)
 
+local buyMoneyRain = false
+local buyInterval = 70
+local tokenObj = nil
+local tokenAttr = nil
+local tokenGui = nil
+local tokenScan = 0
+
+local function scanTokens()
+    tokenObj, tokenAttr, tokenGui = nil, nil, nil
+    for _, d in ipairs(LocalPlayer:GetDescendants()) do
+        if d:IsA("ValueBase") and d.Name:lower():find("token", 1, true) and type(d.Value) == "number" then
+            tokenObj = d
+            return
+        end
+    end
+    for k, v in pairs(LocalPlayer:GetAttributes()) do
+        if tostring(k):lower():find("token", 1, true) and type(v) == "number" then
+            tokenAttr = k
+            return
+        end
+    end
+    local gui = LocalPlayer:FindFirstChild("PlayerGui")
+    if gui then
+        for _, d in ipairs(gui:GetDescendants()) do
+            if d:IsA("TextLabel") and d.Name:lower():find("token", 1, true) and d.Text:find("%d") then
+                tokenGui = d
+                return
+            end
+        end
+    end
+end
+
+local function readTokens()
+    if tokenObj and tokenObj.Parent then return tokenObj.Value end
+    if tokenAttr then
+        local v = LocalPlayer:GetAttribute(tokenAttr)
+        if type(v) == "number" then return v end
+    end
+    if tokenGui and tokenGui.Parent then
+        local raw = tokenGui.Text:match("[%d,%.]+[kKmM]?")
+        return raw and parseSize(raw) or nil
+    end
+    if os.clock() - tokenScan > 3 then
+        tokenScan = os.clock()
+        scanTokens()
+    end
+    return nil
+end
+
+local tokensLabel = StatsBox:AddLabel("Tokens: -")
+
+task.spawn(function()
+    while running do
+        local t = readTokens()
+        setLabelText(tokensLabel, "Tokens: " .. (t and tostring(t) or "-"))
+        task.wait(0.5)
+    end
+end)
+
+local lastBuy = 0
+
+task.spawn(function()
+    while running do
+        if buyMoneyRain and os.clock() - lastBuy >= buyInterval then
+            local t = readTokens()
+            if not t or t >= 3 then
+                lastBuy = os.clock()
+                local events = ReplicatedStorage:FindFirstChild("Events")
+                local summon = events and events:FindFirstChild("SummonEvent")
+                if summon then pcall(summon.FireServer, summon, "Money Rain") end
+            end
+        end
+        task.wait(0.2)
+    end
+end)
+
+local EventsBox = MainTab:AddRightGroupbox("Events", "sparkles")
+
+EventsBox:AddToggle("AutoMoneyRain", {
+    Text = "Auto Money Rain (3 tokens)",
+    Default = false,
+    Callback = function(Value)
+        buyMoneyRain = Value
+    end,
+})
+
 local MagnetBox = MainTab:AddLeftGroupbox("Magnet", "magnet")
 
 MagnetBox:AddToggle("CubeMagnet", {
@@ -632,7 +820,7 @@ MagnetBox:AddToggle("OrnamentMagnet", {
 MagnetBox:AddSlider("MagnetSpeed", {
     Text = "Magnet Speed",
     Min = 1,
-    Max = 60,
+    Max = 240,
     Default = 10,
     Rounding = 0,
     Suffix = "/s",
@@ -771,6 +959,14 @@ SellBox:AddToggle("AutoSellMaxSize", {
     end,
 })
 
+SellBox:AddToggle("AutoSellDetect", {
+    Text = "Auto Sell (Detect)",
+    Default = false,
+    Callback = function(Value)
+        detectSellEnabled = Value
+    end,
+})
+
 SellBox:AddToggle("TPRandomAfterSell", {
     Text = "TP Random Position After Sell",
     Default = false,
@@ -839,6 +1035,14 @@ PerfBox:AddSlider("FpsCapValue", {
 })
 
 local MenuBox = SettingsTab:AddLeftGroupbox("Menu", "wrench")
+
+MenuBox:AddToggle("AntiAfk", {
+    Text = "Anti AFK",
+    Default = true,
+    Callback = function(Value)
+        antiAfkEnabled = Value
+    end,
+})
 
 MenuBox:AddButton("Unload", function()
     Library:Unload()
@@ -923,6 +1127,8 @@ Library:OnUnload(function()
     espEnabled = false
     infiniteJumpEnabled = false
     autoSellEnabled = false
+    detectSellEnabled = false
+    buyMoneyRain = false
     antiLagEnabled = false
     removeAntiLag()
     if setfpscap then pcall(setfpscap, 0) end
@@ -942,6 +1148,7 @@ Library:OnUnload(function()
     walkEnabled = false
     added:Disconnect()
     jumpRequestConn:Disconnect()
+    idleConn:Disconnect()
 end)
 
 Library.ToggleKeybind = Enum.KeyCode.RightShift
