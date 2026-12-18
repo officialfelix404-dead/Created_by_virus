@@ -22,6 +22,7 @@ local SaveManager = loadstring(game:HttpGet("https://raw.githubusercontent.com/d
 
 local running = true
 local magnetSpeed = 10
+local magnetMethod = "Normal"
 local eatEnabled = false
 local eatDelay = 0.05
 local grabMode = "Normal"
@@ -71,9 +72,9 @@ local function inCharacter(inst)
     return false
 end
 
-local function matches(tracker, inst, selfOnly)
+local function matches(tracker, inst)
     local name = inst.Name:lower()
-    local parent = (not selfOnly and inst.Parent) and inst.Parent.Name:lower() or ""
+    local parent = inst.Parent and inst.Parent.Name:lower() or ""
     for _, pattern in ipairs(tracker.patterns) do
         if name:find(pattern, 1, true) or parent:find(pattern, 1, true) then
             return true
@@ -88,8 +89,7 @@ local function track(inst, fresh)
     if not inst:IsA("BasePart") or inCharacter(inst) then return end
     if not fresh and not (inst:FindFirstChildOfClass("TouchTransmitter") or inst:FindFirstChildOfClass("ProximityPrompt")) then return end
     for name, tracker in pairs(trackers) do
-        local hasTouch = inst:FindFirstChildOfClass("TouchTransmitter") or inst:FindFirstChildOfClass("ProximityPrompt")
-        if not tracker.items[inst] and matches(tracker, inst, not hasTouch) then
+        if not tracker.items[inst] and matches(tracker, inst) then
             tracker.items[inst] = true
             addHighlight(inst)
 
@@ -135,7 +135,7 @@ local added = Workspace.DescendantAdded:Connect(function(d)
     if d:IsA("TouchTransmitter") or d:IsA("ProximityPrompt") then track(d.Parent, true) end
 end)
 
-collect = function(part, hrp)
+local function collectNormal(part, hrp)
     if firetouchinterest and part:FindFirstChildOfClass("TouchTransmitter") then
         firetouchinterest(hrp, part, 0)
         firetouchinterest(hrp, part, 1)
@@ -146,12 +146,28 @@ collect = function(part, hrp)
         fireproximityprompt(prompt)
         return
     end
-    if firetouchinterest then
-        pcall(firetouchinterest, hrp, part, 0)
-        pcall(firetouchinterest, hrp, part, 1)
-    end
     part.CanCollide = false
     part.CFrame = hrp.CFrame
+end
+
+local function collectBetterButWorse(part, hrp)
+    local touch = part:FindFirstChildOfClass("TouchTransmitter")
+    if touch and firetouchinterest then
+        firetouchinterest(hrp, part, 0)
+        firetouchinterest(hrp, part, 1)
+        return
+    end
+    local prompt = part:FindFirstChildOfClass("ProximityPrompt")
+    if prompt and fireproximityprompt then
+        fireproximityprompt(prompt)
+    end
+end
+
+collect = function(part, hrp)
+    if magnetMethod == "Normal" then
+        return collectBetterButWorse(part, hrp)
+    end
+    return collectNormal(part, hrp)
 end
 
 task.spawn(function()
@@ -800,6 +816,15 @@ EventsBox:AddToggle("AutoMoneyRain", {
 })
 
 local MagnetBox = MainTab:AddLeftGroupbox("Magnet", "magnet")
+
+MagnetBox:AddDropdown("MagnetMethod", {
+    Text = "Magnet Method",
+    Values = { "Normal", "Better but worse" },
+    Default = "Normal",
+    Callback = function(Value)
+        magnetMethod = Value
+    end,
+})
 
 MagnetBox:AddToggle("CubeMagnet", {
     Text = "Cube Magnet",
