@@ -107,17 +107,19 @@ local function track(inst, fresh)
                 end
             end
 
-            if notifyEnabled and not notified[inst] then
-                notified[inst] = true
+            local notifyKey = inst.Parent or inst
+            if notifyEnabled and not notified[notifyKey] then
+                notified[notifyKey] = true
+                local label = name:sub(1, 1):upper() .. name:sub(2)
                 pcall(function()
-                    Library:Notify({ Title = "Auto Farm", Description = "Found: " .. inst.Name, Time = 2 })
+                    Library:Notify({ Title = "Auto Farm", Description = "Found: " .. label, Time = 2 })
                 end)
             end
 
             inst.AncestryChanged:Connect(function(_, p)
                 if not p then
                     tracker.items[inst] = nil
-                    notified[inst] = nil
+                    notified[notifyKey] = nil
                     removeHighlight(inst)
                 end
             end)
