@@ -460,17 +460,43 @@ local function anyDetectShown()
     return false
 end
 
+local lastDetectSellFire = 0
+local detectSellFireInterval = 0.04
+local detectEatPauseDuration = 1.5
+local detectEatPaused = false
+
+local function pauseEatForDetectSell()
+    if detectEatPaused then return end
+    detectEatPaused = true
+    local wasEating = eatEnabled
+    eatEnabled = false
+    task.delay(detectEatPauseDuration, function()
+        detectEatPaused = false
+        if wasEating then
+            local t = Library.Toggles and Library.Toggles.AutoEat
+            eatEnabled = t and t.Value or false
+        end
+    end)
+end
+
 task.spawn(function()
     local wasShown = anyDetectShown()
     while running do
         task.wait(0.05)
         local shown = anyDetectShown()
-        if detectSellEnabled and shown and not wasShown and os.clock() - lastSell > 1 then
-            lastSell = os.clock()
-            task.spawn(sellAndMaybeTeleport, function()
-                return not anyDetectShown()
+
+        if detectSellEnabled and shown and not wasShown then
+            pauseEatForDetectSell()
+            task.spawn(function()
+                doSell()
+                task.wait(detectSellFireInterval)
+                doSell()
+                if teleportAfterSell then
+                    teleportToRandomSpot()
+                end
             end)
         end
+
         wasShown = shown
     end
 end)
@@ -732,7 +758,7 @@ task.spawn(function()
 end)
 
 local buyMoneyRain = false
-local buyInterval = 70
+local moneyRainBuyCooldown = 3
 local tokenObj = nil
 local tokenAttr = nil
 local tokenGui = nil
@@ -792,9 +818,37 @@ end)
 
 local lastBuy = 0
 
+local function findMoneyRainLabel()
+    local gui = LocalPlayer:FindFirstChild("PlayerGui")
+    if not gui then return nil end
+    for _, d in ipairs(gui:GetDescendants()) do
+        if d:IsA("TextLabel") then
+            local txt = d.Text:upper()
+            if txt:find("RAINING MONEY", 1, true) or txt:find("MONEY RAIN", 1, true) then
+                return d
+            end
+        end
+    end
+    return nil
+end
+
+local function isMoneyRainActive()
+    local label = findMoneyRainLabel()
+    if not label or not label.Parent then return false end
+    if label.TextTransparency >= 1 or label.Text == "" then return false end
+    local cur = label
+    while cur do
+        if cur:IsA("GuiObject") and not cur.Visible then return false end
+        if cur:IsA("ScreenGui") and not cur.Enabled then return false end
+        if cur:IsA("CanvasGroup") and cur.GroupTransparency >= 1 then return false end
+        cur = cur.Parent
+    end
+    return label.AbsoluteSize.X > 0 and label.AbsoluteSize.Y > 0
+end
+
 task.spawn(function()
     while running do
-        if buyMoneyRain and os.clock() - lastBuy >= buyInterval then
+        if buyMoneyRain and os.clock() - lastBuy >= moneyRainBuyCooldown and not isMoneyRainActive() then
             local t = readTokens()
             if not t or t >= 3 then
                 lastBuy = os.clock()
@@ -810,7 +864,7 @@ end)
 local EventsBox = MainTab:AddRightGroupbox("Events", "sparkles")
 
 EventsBox:AddToggle("AutoMoneyRain", {
-    Text = "Auto Money Rain (3 tokens)",
+    Text = "Auto Money Rain (when inactive)",
     Default = false,
     Callback = function(Value)
         buyMoneyRain = Value
